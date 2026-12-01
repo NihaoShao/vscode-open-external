@@ -28,13 +28,18 @@
 
 ## Remote - WSL
 
-VS Code 通过 Remote - WSL 连接到 WSL 时，扩展在 Windows 本机侧运行（`extensionKind: ui`），会自动识别当前发行版，并以
+VS Code 通过 Remote - WSL 连接到 WSL 时，扩展会自动识别当前发行版，并以
 
 ```
 wsl.exe -d <发行版> --cd <Linux 目录>
 ```
 
 打开独立的外部 WSL 终端，目录为项目根目录或右键选中的路径。此模式下不使用 `openExternal.shell` 设置。其他远程类型（SSH、Dev Containers 等）暂不支持。
+
+扩展同时支持两种运行位置（`extensionKind: ["ui", "workspace"]`）：
+
+- **本机（默认）**：扩展在 Windows 侧运行，直接调用 PowerShell 启动终端。
+- **WSL 内**：若在 `settings.json` 中设置 `"remote.extensionKind": { "NihaoShao.open-external-cmd": ["workspace"] }`，或扩展被安装在 WSL 侧，扩展会通过 WSL 互操作调用 Windows 的 `powershell.exe` 启动终端。需要 WSL 互操作处于启用状态（`/etc/wsl.conf` 中 `[interop] enabled=true`，默认开启）。
 
 ## 为什么不用内置/官方外部终端
 
@@ -71,5 +76,5 @@ mise exec -- npm run package
 然后：
 
 ```bash
-code --install-extension open-external-cmd-0.0.7.vsix
+code --install-extension open-external-cmd-0.0.8.vsix
 ```

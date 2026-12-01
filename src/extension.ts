@@ -94,7 +94,12 @@ async function openWslTerminal(distro: string, directory: vscode.Uri, source: st
     args: ['-d', distro, '--cd', linuxPath],
     label: `WSL: ${distro}`,
   };
-  log(`触发打开外部终端（${source}，${terminal.label}）: ${linuxPath}`);
+  log(`触发打开外部终端（${source}，${terminal.label}，扩展运行于${isRunningInWsl() ? ' WSL' : '本机'}）: ${linuxPath}`);
+
+  if (process.platform !== 'win32' && !isRunningInWsl()) {
+    void vscode.window.showWarningMessage('Open External：扩展当前运行在非 WSL 的 Linux 环境中，无法打开 Windows 终端。');
+    return;
+  }
 
   try {
     const stat = await vscode.workspace.fs.stat(directory);
@@ -108,7 +113,7 @@ async function openWslTerminal(distro: string, directory: vscode.Uri, source: st
 
   try {
     // wsl.exe 的工作目录必须是 Windows 路径，真正的 Linux 目录通过 --cd 传入。
-    await launchExternalTerminal(os.homedir(), terminal);
+    await launchExternalTerminal(undefined, terminal);
     log(`已启动外部终端（${terminal.label}）: ${linuxPath}`);
     void vscode.window.setStatusBarMessage(`$(terminal) 已打开外部终端（${terminal.label}）：${linuxPath}`, 3000);
   } catch (error) {
@@ -125,7 +130,41 @@ function resolveWslExecutable(): string {
   return candidate && fs.existsSync(candidate) ? candidate : 'wsl.exe';
 }
 
+/** WSL 中 Windows C 盘的挂载目录（默认 /mnt/c，读取 /etc/wsl.conf 的 automount root）。 */
+function resolveWslWindowsDrive(): string | undefined {
+  let root = '/mnt/';
+  try {
+    const conf = fs.readFileSync('/etc/wsl.conf', 'utf8');
+    const match = /^\s*root\s*=\s*(\S+)\s*$/m.exec(conf);
+    if (match) {
+      root = match[1].replace(/^["']|["']$/g, '');
+    }
+  } catch {
+    // 没有 wsl.conf 时使用默认挂载点。
+  }
+  const drive = path.posix.join(root, 'c');
+  return fs.existsSync(drive) ? drive : undefined;
+}
+
+function isRunningInWsl(): boolean {
+  if (process.platform !== 'linux') {
+    return false;
+  }
+  if (process.env.WSL_DISTRO_NAME) {
+    return true;
+  }
+  try {
+    return /microsoft/i.test(fs.readFileSync('/proc/version', 'utf8'));
+  } catch {
+    return false;
+  }
+}
+
 async function openLocalTerminal(directory: string, source: string): Promise<void> {
+  if (process.platform !== 'win32') {
+    void vscode.window.showWarningMessage('Open External：目前仅支持 Windows 本地和 Remote - WSL。');
+    return;
+  }
   const cwd = path.normalize(directory);
   const terminal = resolveTerminalConfiguration();
   log(`触发打开外部终端（${source}，${terminal.label}）: ${cwd}`);
@@ -221,8 +260,12 @@ function resolveProfilePath(value: unknown): string | undefined {
   return resolveShellReference(existingCandidate ?? candidates[0], true);
 }
 
-async function launchExternalTerminal(cwd: string, terminal: TerminalConfiguration): Promise<void> {
-  const escapedCwd = escapePowerShellSingleQuoted(cwd);
+/**
+ * 通过 PowerShell Start-Process 打开独立窗口。
+ * cwd 为 Windows 路径；传 undefined 时使用 Windows 用户目录（WSL 模式下真正目录由 wsl.exe --cd 指定）。
+ */
+async function launchExternalTerminal(cwd: string | undefined, terminal: TerminalConfiguration): Promise<void> {
+  const workingDirectory = cwd === undefined ? '$env:USERPROFILE' : `'${escapePowerShellSingleQuoted(cwd)}'`;
   const escapedExecutable = escapePowerShellSingleQuoted(terminal.executable);
   const argumentList = terminal.args.length > 0
     ? ` -ArgumentList @(${terminal.args.map((arg) => `'${escapePowerShellSingleQuoted(arg)}'`).join(', ')})`
@@ -239,20 +282,35 @@ async function launchExternalTerminal(cwd: string, terminal: TerminalConfigurati
 
   const ps = [
     environmentSetup,
-    `$p = Start-Process -FilePath '${escapedExecutable}' -WorkingDirectory '${escapedCwd}'${argumentList} -WindowStyle Normal -PassThru;`,
+    `$p = Start-Process -FilePath '${escapedExecutable}' -WorkingDirectory ${workingDirectory}${argumentList} -WindowStyle Normal -PassThru;`,
     `if (-not $p) { throw 'Start-Process returned null' };`,
     `Write-Output $p.Id`,
   ].filter(Boolean).join(' ');
 
-  const { stdout, stderr } = await execFileAsync(
-    resolvePowerShellLauncher(),
-    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', ps],
-    {
-      windowsHide: true,
-      timeout: 15000,
-      maxBuffer: 1024 * 1024,
+  const launcher = resolvePowerShellLauncher();
+  let result: { stdout: string; stderr: string };
+  try {
+    result = await execFileAsync(
+      launcher,
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', ps],
+      {
+        // 在 WSL 内运行时，用 Windows 盘符目录启动 powershell.exe，避免 UNC 当前目录告警。
+        cwd: process.platform === 'win32' ? undefined : resolveWslWindowsDrive(),
+        windowsHide: true,
+        timeout: 15000,
+        maxBuffer: 1024 * 1024,
+      }
+    );
+  } catch (error) {
+    if (process.platform !== 'win32' && (error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      throw new Error(
+        `在 WSL 中找不到 ${launcher}。请确认 WSL 互操作已启用（/etc/wsl.conf 中 [interop] enabled=true），` +
+        '或将扩展切换到本机运行（remote.extensionKind 设为 ["ui"]）。'
+      );
     }
-  );
+    throw error;
+  }
+  const { stdout, stderr } = result;
 
   const pid = (stdout || '').trim();
   if (!pid) {
@@ -262,6 +320,15 @@ async function launchExternalTerminal(cwd: string, terminal: TerminalConfigurati
 }
 
 function resolvePowerShellLauncher(): string {
+  if (process.platform !== 'win32') {
+    // 扩展作为 workspace 扩展运行在 WSL 内：借助 WSL 互操作调用 Windows 的 powershell.exe。
+    const drive = resolveWslWindowsDrive();
+    const candidate = drive
+      ? path.posix.join(drive, 'Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+      : undefined;
+    return candidate && fs.existsSync(candidate) ? candidate : 'powershell.exe';
+  }
+
   const windowsPowerShell = resolveWindowsPowerShell();
   if (fs.existsSync(windowsPowerShell)) {
     return windowsPowerShell;

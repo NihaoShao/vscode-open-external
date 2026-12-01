@@ -2,7 +2,7 @@
   "name": "open-external-cmd",
   "displayName": "Open Terminal Externally",
   "description": "在项目根目录或资源管理器选中路径打开独立外部终端（Ctrl+C 可正常中断）。",
-  "version": "0.0.7",
+  "version": "0.0.8",
   "publisher": "NihaoShao",
   "icon": "images/icon.png",
   "repository": {
@@ -29,7 +29,8 @@
   ],
   "main": "./out/extension.js",
   "extensionKind": [
-    "ui"
+    "ui",
+    "workspace"
   ],
   "activationEvents": [
     "onCommand:openExternal.openRoot",
