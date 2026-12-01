@@ -26,6 +26,16 @@
 
 留空或填写 `auto` 时跟随 VS Code 配置。如果终端配置和默认 shell 都不可用，则回退到 `cmd.exe`。需要传递启动参数时，可配置 `openExternal.shellArgs` 数组。
 
+## Remote - WSL
+
+VS Code 通过 Remote - WSL 连接到 WSL 时，扩展在 Windows 本机侧运行（`extensionKind: ui`），会自动识别当前发行版，并以
+
+```
+wsl.exe -d <发行版> --cd <Linux 目录>
+```
+
+打开独立的外部 WSL 终端，目录为项目根目录或右键选中的路径。此模式下不使用 `openExternal.shell` 设置。其他远程类型（SSH、Dev Containers 等）暂不支持。
+
 ## 为什么不用内置/官方外部终端
 
 - Task 启动会在内置终端留下任务面板
@@ -61,5 +71,5 @@ mise exec -- npm run package
 然后：
 
 ```bash
-code --install-extension open-external-cmd-0.0.6.vsix
+code --install-extension open-external-cmd-0.0.7.vsix
 ```
