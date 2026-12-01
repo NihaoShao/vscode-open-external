@@ -2,7 +2,7 @@
   "name": "open-external-cmd",
   "displayName": "Open Terminal Externally",
   "description": "在项目根目录或资源管理器选中路径打开独立外部终端（Ctrl+C 可正常中断）。",
-  "version": "0.0.6",
+  "version": "0.0.7",
   "publisher": "NihaoShao",
   "icon": "images/icon.png",
   "repository": {
@@ -28,6 +28,9 @@
     "context menu"
   ],
   "main": "./out/extension.js",
+  "extensionKind": [
+    "ui"
+  ],
   "activationEvents": [
     "onCommand:openExternal.openRoot",
     "onCommand:openExternal.openHere",
@@ -93,21 +96,21 @@
         {
           "command": "openExternal.openHere",
           "group": "navigation@90",
-          "when": "resourceScheme == file"
+          "when": "resourceScheme == file || resourceScheme == vscode-remote"
         }
       ],
       "editor/title/context": [
         {
           "command": "openExternal.openHere",
           "group": "navigation@90",
-          "when": "resourceScheme == file"
+          "when": "resourceScheme == file || resourceScheme == vscode-remote"
         }
       ],
       "editor/context": [
         {
           "command": "openExternal.openHere",
           "group": "navigation@90",
-          "when": "resourceScheme == file"
+          "when": "resourceScheme == file || resourceScheme == vscode-remote"
         }
       ]
     }

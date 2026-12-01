@@ -27,7 +27,7 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(output);
 
   const openRoot = async (): Promise<void> => {
-    const target = resolveWorkspaceRoot() ?? (await resolveFromActiveEditor());
+    const target = vscode.workspace.workspaceFolders?.[0]?.uri ?? (await resolveFromActiveEditor());
     if (!target) {
       void vscode.window.showWarningMessage(
         'Open External：没有可用的项目根目录。请先用“打开文件夹”打开一个项目。'
@@ -61,7 +61,71 @@ export function deactivate(): void {
   output = undefined;
 }
 
-async function openExternalTerminal(directory: string, source: string): Promise<void> {
+async function openExternalTerminal(directory: vscode.Uri, source: string): Promise<void> {
+  if (directory.scheme === 'file') {
+    await openLocalTerminal(directory.fsPath, source);
+    return;
+  }
+
+  const distro = getWslDistro(directory);
+  if (distro) {
+    await openWslTerminal(distro, directory, source);
+    return;
+  }
+
+  void vscode.window.showWarningMessage(
+    `Open External：暂不支持该类型的路径（${directory.scheme}://${directory.authority}），目前仅支持本地和 WSL。`
+  );
+}
+
+/** Remote-WSL 的 URI 形如 vscode-remote://wsl+Ubuntu/home/user/project，authority 中携带发行版名。 */
+function getWslDistro(uri: vscode.Uri): string | undefined {
+  if (uri.scheme !== 'vscode-remote') {
+    return undefined;
+  }
+  const match = /^wsl\+(.+)$/i.exec(uri.authority);
+  return match ? decodeURIComponent(match[1]) : undefined;
+}
+
+async function openWslTerminal(distro: string, directory: vscode.Uri, source: string): Promise<void> {
+  const linuxPath = directory.path || '/';
+  const terminal: TerminalConfiguration = {
+    executable: resolveWslExecutable(),
+    args: ['-d', distro, '--cd', linuxPath],
+    label: `WSL: ${distro}`,
+  };
+  log(`触发打开外部终端（${source}，${terminal.label}）: ${linuxPath}`);
+
+  try {
+    const stat = await vscode.workspace.fs.stat(directory);
+    if (!(stat.type & vscode.FileType.Directory)) {
+      throw new Error('not a directory');
+    }
+  } catch {
+    void vscode.window.showErrorMessage(`Open External：目录不存在：${linuxPath}`);
+    return;
+  }
+
+  try {
+    // wsl.exe 的工作目录必须是 Windows 路径，真正的 Linux 目录通过 --cd 传入。
+    await launchExternalTerminal(os.homedir(), terminal);
+    log(`已启动外部终端（${terminal.label}）: ${linuxPath}`);
+    void vscode.window.setStatusBarMessage(`$(terminal) 已打开外部终端（${terminal.label}）：${linuxPath}`, 3000);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    log(`启动失败: ${message}`);
+    void vscode.window.showErrorMessage(`Open External 启动失败：${message}`);
+  }
+}
+
+function resolveWslExecutable(): string {
+  const candidate = process.env.SystemRoot
+    ? path.join(process.env.SystemRoot, 'System32', 'wsl.exe')
+    : undefined;
+  return candidate && fs.existsSync(candidate) ? candidate : 'wsl.exe';
+}
+
+async function openLocalTerminal(directory: string, source: string): Promise<void> {
   const cwd = path.normalize(directory);
   const terminal = resolveTerminalConfiguration();
   log(`触发打开外部终端（${source}，${terminal.label}）: ${cwd}`);
@@ -365,21 +429,26 @@ function log(message: string): void {
   console.log(`[openExternal] ${message}`);
 }
 
+/** 仅用于 ${workspaceFolder} 变量替换：本地工作区返回 Windows 路径。 */
 function resolveWorkspaceRoot(): string | undefined {
   const folder = vscode.workspace.workspaceFolders?.[0];
-  return folder?.uri.fsPath;
+  return folder?.uri.scheme === 'file' ? folder.uri.fsPath : undefined;
 }
 
-async function resolveFromActiveEditor(): Promise<string | undefined> {
+function isSupportedUri(uri: vscode.Uri | undefined): uri is vscode.Uri {
+  return uri?.scheme === 'file' || uri?.scheme === 'vscode-remote';
+}
+
+async function resolveFromActiveEditor(): Promise<vscode.Uri | undefined> {
   const active = vscode.window.activeTextEditor?.document.uri;
-  if (!active || active.scheme !== 'file') {
+  if (!isSupportedUri(active)) {
     return undefined;
   }
   return resolveDirectoryFromUri(active);
 }
 
-async function resolveTargetDirectory(uri?: vscode.Uri): Promise<string | undefined> {
-  if (uri?.scheme === 'file') {
+async function resolveTargetDirectory(uri?: vscode.Uri): Promise<vscode.Uri | undefined> {
+  if (isSupportedUri(uri)) {
     return resolveDirectoryFromUri(uri);
   }
 
@@ -388,15 +457,15 @@ async function resolveTargetDirectory(uri?: vscode.Uri): Promise<string | undefi
     return fromEditor;
   }
 
-  return resolveWorkspaceRoot();
+  return vscode.workspace.workspaceFolders?.[0]?.uri;
 }
 
-async function resolveDirectoryFromUri(uri: vscode.Uri): Promise<string> {
-  const fsPath = uri.fsPath;
+async function resolveDirectoryFromUri(uri: vscode.Uri): Promise<vscode.Uri> {
+  const parent = uri.with({ path: path.posix.dirname(uri.path) });
   try {
-    const stat = await fs.promises.stat(fsPath);
-    return stat.isDirectory() ? fsPath : path.dirname(fsPath);
+    const stat = await vscode.workspace.fs.stat(uri);
+    return stat.type & vscode.FileType.Directory ? uri : parent;
   } catch {
-    return path.dirname(fsPath);
+    return parent;
   }
 }
